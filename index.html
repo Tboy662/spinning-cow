@@ -19,13 +19,12 @@
            border-radius: 99px; min-width: 96px; min-height: 44px; padding: 0 22px; cursor: pointer; }
   button:hover { background: #28505f; }
   button:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
-  @media (max-width: 480px) { #hint:not(.error) { display: none; } .bar { flex-wrap: wrap; } }
 </style>
 </head>
 <body>
 <canvas id="c" role="img" aria-label="A blocky brown and white 3D cow spinning on a block of grass"></canvas>
 <h1>Spinning Cow</h1>
-<div class="bar"><span id="hint">Drag to turn</span><button id="toggle" type="button">Pause</button><button id="load" type="button">Load cow.png</button><input id="file" type="file" accept="image/png" hidden></div>
+<div class="bar"><span id="hint">Drag to turn</span><button id="toggle" type="button">Pause</button></div>
 
 <script id="fs" type="x-shader/x-fragment">
 precision highp float;
@@ -223,8 +222,9 @@ void main() {
     return true;
   }
 
-  // Minecraft's texture isn't included here. People can load cow.png from their own copy of the game;
-  // it is used only in their browser and never uploaded anywhere.
+  // Minecraft's texture isn't included here. Each visitor's browser reads it from Mojang's own
+  // download server: just the cow's few hundred bytes out of the official game file (version 26.3).
+  // If that fails, the cow keeps the built-in colors.
   let image = null, skin = 0;
   function upload() {
     const src = image || new Uint8Array(4);
@@ -243,19 +243,20 @@ void main() {
   }
   if (!setup()) return fail('The cow couldn’t be drawn on this device.');
 
-  document.getElementById('load').onclick = () => file.click();
-  const file = document.getElementById('file');
-  file.onchange = async () => {
-    if (!file.files[0]) return;
-    const url = URL.createObjectURL(file.files[0]);
-    const ok = await wear(url);
+  const JAR = 'https://piston-data.mojang.com/v1/objects/e877b6a07acd633fb3bb475002175cec036e7b87/client.jar';
+  const FIRST = 12353114, LAST = 12353911;   // where the cow texture sits inside that file
+  let ready = false;
+  async function loadTexture() {
+    const abort = new AbortController();
+    const piece = await fetch(JAR, { headers: { Range: `bytes=${FIRST}-${LAST}` }, signal: abort.signal });
+    if (piece.status !== 206) { abort.abort(); return; }   // never download the whole game
+    const png = await new Response(piece.body.pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer();
+    const url = URL.createObjectURL(new Blob([png], { type: 'image/png' }));
+    await wear(url);
     URL.revokeObjectURL(url);
-    file.value = '';
-    hint.classList.toggle('error', !ok);
-    hint.textContent = ok ? 'Drag to turn' : 'That isn’t a cow texture';
-  };
-  // private copy for running on your own computer; the local folder is never published
-  if (['localhost', '127.0.0.1'].includes(location.hostname)) wear('local/cow.png');
+  }
+  loadTexture().catch(e => console.warn('Using built-in cow colors:', e)).finally(() => { ready = true; });
+  setTimeout(() => { ready = true; }, 3000);   // don't keep a slow connection waiting
 
   const SPIN = 0.7;                       // radians per second
   let yaw = 0.5, pitch = 0.2, velocity = SPIN, last = 0, drag = null;
@@ -278,7 +279,7 @@ void main() {
   function frame(now) {
     requestAnimationFrame(frame);
     const gap = (now - last) / 1000, dt = Math.min(gap, 0.05); last = now;
-    if (gl.isContextLost()) return;
+    if (!ready || gl.isContextLost()) return;
     if (gap > 0.03 && gap < 0.5) slow++; else slow = Math.max(0, slow - 1);
     if (slow > 20 && maxPixels > 2e5) { maxPixels *= 0.7; slow = 0; }
 
